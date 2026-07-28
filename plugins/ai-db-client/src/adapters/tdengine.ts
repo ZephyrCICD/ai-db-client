@@ -57,7 +57,13 @@ export class TdengineAdapter implements DbAdapter {
 
   async execute(context: ResolvedContext, options: ExecuteOptions): Promise<ExecuteResult> {
     if (options.dryRun) {
-      return { profile: context.profile.name, database: context.database, schema: context.schema, dryRun: true };
+      return {
+        profile: context.profile.name,
+        database: context.database,
+        schema: context.schema,
+        dryRun: true,
+        validation: "policy_only",
+      };
     }
     const output = await runTaos(context, options.sql);
     return {

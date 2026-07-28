@@ -162,12 +162,13 @@ Map project paths or repository names to profiles:
 ```yaml
 projects:
   - match: /path/to/your-app
+    role: primary
     profile: app_dev
     database: app_dev
     schema: public
 ```
 
-When an agent works inside that project, it can call `db_resolve_context` and select the correct database without asking every time.
+When an agent works inside that project, it can call `db_resolve_context` with the project path and logical role. Roles such as `source`, `target`, `journal`, and `control` let one repository route to several database engines. An explicit project path that matches no route is rejected instead of silently falling back to the only configured profile.
 
 ## Capabilities
 
@@ -196,8 +197,9 @@ Initial tools:
 - `db_explain`
 - `db_suggest_profile`
 
-`db_query` accepts read-only SQL only. `db_execute` handles writes and DDL after capability and safety checks.
-`db_seed` runs multi-statement mock-data initialization through the same write guards.
+`db_query` accepts exactly one read-only statement and runs PostgreSQL/MySQL queries in a read-only transaction. Known server-file, advisory-lock, and privileged helper functions are blocked; read profiles should still use least-privileged database users because arbitrary installed UDFs cannot be classified reliably. `db_explain` rejects `EXPLAIN ANALYZE` and can preflight verifier SQL against the real engine before mutable test state exists. `db_execute` handles one write or DDL statement after capability and safety checks. Stored routines are rejected because their internal row count and transaction boundaries cannot be bounded.
+
+`dryRun: true` is deliberately a local policy check only; it does not connect to the engine or validate SQL syntax. `db_seed` runs PostgreSQL/MySQL DML statements as one transaction, enforces the cumulative `maxAffectedRows` limit before commit, and rejects multi-statement batches when the adapter cannot guarantee atomicity. MySQL DDL cannot be mixed into an atomic seed batch because it auto-commits.
 
 ## Profile Suggestions
 
@@ -218,9 +220,13 @@ The plugin never needs raw passwords in profile files. Use environment variable 
 - No bundled personal credentials.
 - Passwords should be referenced by environment variable names.
 - Write profiles must be explicitly configured.
+- Explicit project paths must match a configured route or profile; route resolution reports its source and logical role.
+- Multiple statements, data-modifying read CTEs, transaction-control wrappers, and `EXPLAIN ANALYZE` are blocked.
 - `UPDATE` and `DELETE` without `WHERE` are blocked.
 - dangerous SQL such as `DROP` and `TRUNCATE` requires explicit confirmation.
-- All `db_execute` calls are written to an audit log.
+- `maxAffectedRows` is checked before PostgreSQL/MySQL transactions commit.
+- `prod_guarded` profiles are always read-only through this plugin.
+- All writes are logged with the resolved target, operation, and SQL hash. SQL text and database error text are not persisted.
 
 Default audit log:
 
@@ -232,6 +238,7 @@ Default audit log:
 
 ```bash
 npm install
+npm test
 npm run build
 npm run check
 ```

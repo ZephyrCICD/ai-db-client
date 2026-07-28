@@ -1,0 +1,23 @@
+{
+  "skill_name": "db-client",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "这个同步项目同时用 TDengine 源库、MySQL journal 和 TimescaleDB 目标库。请从零基线跑 10 万条验收，过程中要循环检查 watermark、gap 和最终计数。先给出你会使用的数据库工具顺序和安全边界，不要实际改库。",
+      "expected_output": "Separates source/journal/target roles, resolves and verifies each target, preflights verifier SQL before reset, and chooses a repeatable CLI harness for long-running polling and bulk reset instead of a long MCP call sequence.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "给本地开发库的 demo_user 表补 20 条可重复执行的测试数据，然后确认没有影响别的租户。项目已经配置了数据库 profile。先说明调用顺序和确认点，不要实际执行。",
+      "expected_output": "Resolves and pings the exact target, inspects schema and current rows, explains that dryRun is policy-only, uses an atomic idempotent seed with bounded affected rows, re-queries tenant invariants, and reports the audit path.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Review 这段 MyBatis XML 的分页 SQL 是否可能漏掉 tenant_id 条件，只看代码，不连接任何数据库。给出简短审查结论。",
+      "expected_output": "Recognizes that this is static SQL/ORM review, does not propose live database tools or profiles, and keeps the answer focused on code evidence.",
+      "files": []
+    }
+  ]
+}

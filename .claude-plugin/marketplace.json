@@ -9,7 +9,7 @@
     {
       "name": "ai-db-client",
       "description": "Query and safely mutate configured PostgreSQL, TimescaleDB, MySQL, and TDengine databases through local profiles, project routing, write guards, and audit logs.",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "category": "development",
       "source": "./",
       "homepage": "https://github.com/zephyrcicd/ai-db-client",

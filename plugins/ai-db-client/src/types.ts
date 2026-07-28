@@ -29,6 +29,7 @@ export interface DbProfile {
 
 export interface ProjectRoute {
   match: string;
+  role?: string;
   profile: string;
   database?: string;
   schema?: string;
@@ -40,6 +41,8 @@ export interface ResolvedContext {
   database?: string;
   schema?: string;
   route?: ProjectRoute;
+  resolutionSource: "explicit_profile" | "project_route" | "single_profile_fallback";
+  matchedProjectPath?: string;
 }
 
 export interface QueryResult {
@@ -60,4 +63,6 @@ export interface ExecuteResult {
   database?: string;
   schema?: string;
   dryRun?: boolean;
+  validation?: "policy_only";
+  auditLog?: string;
 }

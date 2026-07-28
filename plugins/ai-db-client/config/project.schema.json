@@ -20,10 +20,14 @@
         "properties": {
           "match": {
             "type": "string",
-            "description": "Path substring, glob-like marker, or repository name to match."
+            "description": "Absolute path prefix or repository-name substring to match."
           },
           "profile": {
             "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "Logical database role such as source, target, journal, or control."
           },
           "database": {
             "type": "string"

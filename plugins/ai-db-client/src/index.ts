@@ -5,14 +5,15 @@ import { z } from "zod";
 import { audit } from "./audit.js";
 import { loadConfig, resolveContext } from "./config.js";
 import { getAdapter } from "./adapters/index.js";
-import { assertCanExecute, assertCanQuery } from "./safety.js";
+import { assertCanExplain, assertCanQuery } from "./safety.js";
 import { suggestProfile } from "./profileSuggestion.js";
+import { executeSeed, executeStatement } from "./operations.js";
 
 const config = loadConfig();
 
 const server = new McpServer({
   name: "ai-db-client",
-  version: "0.1.2",
+  version: "0.1.3",
 });
 
 const contextShape = {
@@ -20,6 +21,7 @@ const contextShape = {
   projectPath: z.string().optional().describe("Current project path used by project routing."),
   database: z.string().optional().describe("Override database/dbname for this call."),
   schema: z.string().optional().describe("Override schema/search_path for this call."),
+  role: z.string().optional().describe("Logical database role for multi-database project routing."),
 };
 
 function ctx(args: {
@@ -27,8 +29,9 @@ function ctx(args: {
   projectPath?: string;
   database?: string;
   schema?: string;
+  role?: string;
 }) {
-  return resolveContext(config, args.profile, args.projectPath, args.database, args.schema);
+  return resolveContext(config, args.profile, args.projectPath, args.database, args.schema, args.role);
 }
 
 function jsonText(value: unknown) {
@@ -71,7 +74,12 @@ server.tool(
       database: resolved.database,
       schema: resolved.schema,
       capability: resolved.profile.capability,
+      endpoint: resolved.profile.urlEnv
+        ? { urlEnv: resolved.profile.urlEnv }
+        : { host: resolved.profile.host, port: resolved.profile.port },
       route: resolved.route,
+      resolutionSource: resolved.resolutionSource,
+      matchedProjectPath: resolved.matchedProjectPath,
     });
   },
 );
@@ -111,20 +119,25 @@ server.tool(
     sql: z.string().describe("Write or DDL SQL. Guarded by profile capability and safety policy."),
     params: z.array(z.unknown()).optional(),
     confirmed: z.boolean().optional().describe("Required for dangerous operations."),
-    dryRun: z.boolean().optional().describe("Validate capability and policy without executing."),
+    dryRun: z.boolean().optional().describe("Validate local capability and policy only, without connecting or executing."),
   },
   async (args) => {
     const resolved = ctx(args);
     const adapter = getAdapter(resolved.profile.type);
     try {
-      assertCanExecute(resolved.profile, args.sql, args);
-      const result = await adapter.execute(resolved, args);
-      audit(config.stateDir, { tool: "db_execute", profile: resolved.profile, sql: args.sql, dryRun: args.dryRun, ok: true });
-      return jsonText(result);
+      const result = await executeStatement(adapter, resolved, args);
+      const auditLog = audit(config.stateDir, {
+        tool: "db_execute",
+        context: resolved,
+        sql: args.sql,
+        dryRun: args.dryRun,
+        ok: true,
+      });
+      return jsonText({ ...result, auditLog });
     } catch (error) {
       audit(config.stateDir, {
         tool: "db_execute",
-        profile: resolved.profile,
+        context: resolved,
         sql: args.sql,
         dryRun: args.dryRun,
         ok: false,
@@ -141,20 +154,16 @@ server.tool(
     ...contextShape,
     statements: z.array(z.string()).min(1).describe("Idempotent seed or mock-data SQL statements."),
     confirmed: z.boolean().optional().describe("Required for dangerous operations."),
-    dryRun: z.boolean().optional().describe("Validate capability and policy without executing."),
+    dryRun: z.boolean().optional().describe("Validate local capability and policy only, without connecting or executing."),
   },
   async (args) => {
     const resolved = ctx(args);
     const adapter = getAdapter(resolved.profile.type);
-    const results = [];
     try {
-      for (const sql of args.statements) {
-        assertCanExecute(resolved.profile, sql, args);
-        results.push(await adapter.execute(resolved, { sql, confirmed: args.confirmed, dryRun: args.dryRun }));
-      }
-      audit(config.stateDir, {
+      const results = await executeSeed(adapter, resolved, args);
+      const auditLog = audit(config.stateDir, {
         tool: "db_seed",
-        profile: resolved.profile,
+        context: resolved,
         action: `${args.statements.length} statements`,
         dryRun: args.dryRun,
         ok: true,
@@ -166,11 +175,12 @@ server.tool(
         dryRun: args.dryRun,
         statementCount: args.statements.length,
         results,
+        auditLog,
       });
     } catch (error) {
       audit(config.stateDir, {
         tool: "db_seed",
-        profile: resolved.profile,
+        context: resolved,
         action: `${args.statements.length} statements`,
         dryRun: args.dryRun,
         ok: false,
@@ -214,6 +224,7 @@ server.tool(
   },
   async (args) => {
     const resolved = ctx(args);
+    assertCanExplain(args.sql);
     const adapter = getAdapter(resolved.profile.type);
     if (!adapter.explain) throw new Error(`${resolved.profile.type} adapter does not support explain yet.`);
     return jsonText(await adapter.explain(resolved, args.sql));
@@ -226,6 +237,7 @@ server.tool(
     text: z.string().describe("Conversation text or connection notes to summarize into a profile suggestion."),
     preferredName: z.string().optional(),
     projectPath: z.string().optional(),
+    role: z.string().optional().describe("Logical database role to include in the route suggestion."),
   },
   async (args) => {
     return jsonText(suggestProfile(args));

@@ -2,7 +2,8 @@ import { DbType } from "./types.js";
 
 function redact(value: string): string {
   return value
-    .replace(/(password|passwd|pwd|token|secret)=([^&\s]+)/gi, "$1=<redacted>")
+    .replace(/(password|passwd|pwd|token|secret)\s*[:=]\s*([^&\s,;]+)/gi, "$1=<redacted>")
+    .replace(/(authorization\s*:\s*bearer)\s+([^\s,;]+)/gi, "$1 <redacted>")
     .replace(/:\/\/([^:\s/@]+):([^@\s]+)@/g, "://$1:<redacted>@");
 }
 
@@ -27,6 +28,7 @@ export function suggestProfile(input: {
   text: string;
   preferredName?: string;
   projectPath?: string;
+  role?: string;
 }): Record<string, unknown> {
   const type = detectType(input.text);
   const host = input.text.match(/\b(?:host|hostname|h)\s*[:=]\s*([^\s,;]+)/i)?.[1];
@@ -36,7 +38,7 @@ export function suggestProfile(input: {
   const port = detectPort(input.text, type);
   const name =
     input.preferredName ??
-    [input.projectPath?.split("/").filter(Boolean).pop(), type, database]
+    [input.projectPath?.split("/").filter(Boolean).pop(), input.role, type, database]
       .filter(Boolean)
       .join("_")
       .replace(/[^a-zA-Z0-9_]+/g, "_")
@@ -46,6 +48,15 @@ export function suggestProfile(input: {
     summary: "Review this suggestion with the user before writing it to profiles.yaml.",
     redactedSource: redact(input.text),
     profileName: name || "new_database_profile",
+    projectRouteSuggestion: input.projectPath
+      ? {
+          match: input.projectPath,
+          role: input.role,
+          profile: name || "new_database_profile",
+          database,
+          schema,
+        }
+      : undefined,
     profile: {
       type,
       host,

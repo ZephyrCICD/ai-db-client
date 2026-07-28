@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise";
-import { DbAdapter, ExecuteOptions, QueryOptions } from "./base.js";
+import { BatchExecuteOptions, DbAdapter, ExecuteOptions, QueryOptions } from "./base.js";
 import { ExecuteResult, QueryResult, ResolvedContext } from "../types.js";
+import { assertAffectedRows, isRowMutatingSql } from "../safety.js";
 
 async function connection(context: ResolvedContext): Promise<mysql.Connection> {
   const { profile } = context;
@@ -48,8 +49,13 @@ export class MySqlAdapter implements DbAdapter {
   async query(context: ResolvedContext, options: QueryOptions): Promise<QueryResult> {
     const conn = await connection(context);
     try {
+      await conn.query("start transaction read only");
       const [rows, fields] = await conn.query(options.sql, options.params);
+      await conn.rollback();
       return toQueryResult(context, rows, fields as mysql.FieldPacket[], options.limit);
+    } catch (error) {
+      await conn.rollback();
+      throw error;
     } finally {
       await conn.end();
     }
@@ -57,21 +63,74 @@ export class MySqlAdapter implements DbAdapter {
 
   async execute(context: ResolvedContext, options: ExecuteOptions): Promise<ExecuteResult> {
     if (options.dryRun) {
-      return { profile: context.profile.name, database: context.database, schema: context.schema, dryRun: true };
+      return {
+        profile: context.profile.name,
+        database: context.database,
+        schema: context.schema,
+        dryRun: true,
+        validation: "policy_only",
+      };
     }
     const conn = await connection(context);
     try {
       await conn.beginTransaction();
       const [result] = await conn.query(options.sql, options.params);
-      await conn.commit();
       const header = result as mysql.ResultSetHeader;
+      const rowCount = Number.isFinite(header?.affectedRows) ? header.affectedRows : undefined;
+      assertAffectedRows(context.profile, rowCount, isRowMutatingSql(options.sql));
+      await conn.commit();
       return {
         command: "execute",
-        rowCount: header.affectedRows,
+        rowCount,
         profile: context.profile.name,
         database: context.database,
         schema: context.schema,
       };
+    } catch (error) {
+      await conn.rollback();
+      throw error;
+    } finally {
+      await conn.end();
+    }
+  }
+
+  async executeBatch(
+    context: ResolvedContext,
+    statements: string[],
+    options: BatchExecuteOptions = {},
+  ): Promise<ExecuteResult[]> {
+    if (options.dryRun) {
+      return statements.map(() => ({
+        profile: context.profile.name,
+        database: context.database,
+        schema: context.schema,
+        dryRun: true,
+        validation: "policy_only" as const,
+      }));
+    }
+
+    const conn = await connection(context);
+    try {
+      await conn.beginTransaction();
+      const results: ExecuteResult[] = [];
+      let affectedRows = 0;
+      for (const sql of statements) {
+        const [result] = await conn.query(sql);
+        const header = result as mysql.ResultSetHeader;
+        const rowCount = Number.isFinite(header?.affectedRows) ? header.affectedRows : undefined;
+        assertAffectedRows(context.profile, rowCount, isRowMutatingSql(sql));
+        affectedRows += rowCount ?? 0;
+        assertAffectedRows(context.profile, affectedRows);
+        results.push({
+          command: "execute",
+          rowCount,
+          profile: context.profile.name,
+          database: context.database,
+          schema: context.schema,
+        });
+      }
+      await conn.commit();
+      return results;
     } catch (error) {
       await conn.rollback();
       throw error;

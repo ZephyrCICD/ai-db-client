@@ -159,12 +159,13 @@ profiles:
 ```yaml
 projects:
   - match: /path/to/your-app
+    role: primary
     profile: app_dev
     database: app_dev
     schema: public
 ```
 
-Agent 在该项目工作时，可以通过 `db_resolve_context` 自动选择数据库。
+Agent 在该项目工作时，可以将项目路径和逻辑角色一起传给 `db_resolve_context`。`source`、`target`、`journal`、`control` 等角色允许一个仓库路由到多个数据库引擎。显式传入的项目路径如果没有匹配 route，会直接报错，不再静默回退到唯一 profile。
 
 ## 能力等级
 
@@ -191,8 +192,9 @@ Agent 在该项目工作时，可以通过 `db_resolve_context` 自动选择数�
 - `db_explain`
 - `db_suggest_profile`
 
-`db_query` 只接受只读 SQL。`db_execute` 用于写入和 DDL，并会执行能力检查和安全检查。
-`db_seed` 用于多语句 mock 数据初始化，走同样的写入保护。
+`db_query` 只接受一条只读 SQL，PostgreSQL/MySQL 查询会运行在只读事务中。插件会阻止已知的服务端文件、advisory lock 和高权限 helper 函数；只读 profile 仍应使用最小权限数据库用户，因为插件无法可靠识别任意扩展 UDF 的副作用。`db_explain` 禁止 `EXPLAIN ANALYZE`，可在测试状态发生变化前用真实目标引擎预检 verifier SQL。`db_execute` 只接受一条写入或 DDL，并执行能力与安全检查。stored routine 的内部影响行数和事务边界无法可靠限制，因此会被拒绝。
+
+`dryRun: true` 仅执行本地策略校验，不连接数据库，也不验证 SQL 方言或语法。`db_seed` 将 PostgreSQL/MySQL DML 作为一个事务执行，在提交前检查累计 `maxAffectedRows`；无法保证原子批处理的 adapter 会拒绝多语句 seed。MySQL DDL 会自动提交，因此不能混入原子 seed 批次。
 
 ## 自动进化：Profile 建议
 
@@ -213,9 +215,13 @@ profile 文件不应包含明文密码。请使用环境变量、Keychain、`.pg
 - 不包含个人凭据。
 - 密码只通过环境变量名等方式引用。
 - 写入能力必须显式配置。
+- 显式项目路径必须匹配 route 或显式 profile，解析结果会返回来源与逻辑角色。
+- 阻止多语句、带写入的只读 CTE、事务控制包装和 `EXPLAIN ANALYZE`。
 - 阻止没有 `WHERE` 的 `UPDATE` 和 `DELETE`。
 - `DROP`、`TRUNCATE` 等危险 SQL 需要显式确认。
-- 所有 `db_execute` 调用都会写入审计日志。
+- PostgreSQL/MySQL 会在事务提交前检查 `maxAffectedRows`。
+- `prod_guarded` 在本插件中始终只读。
+- 所有写入都会记录真实 resolved target、operation 和 SQL hash，不持久化 SQL 文本或数据库错误正文。
 
 默认审计日志：
 
@@ -227,6 +233,7 @@ profile 文件不应包含明文密码。请使用环境变量、Keychain、`.pg
 
 ```bash
 npm install
+npm test
 npm run build
 npm run check
 ```

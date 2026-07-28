@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import YAML from "yaml";
 import { DbProfile, ProjectRoute, ResolvedContext } from "./types.js";
 
@@ -15,6 +15,13 @@ function expandHome(path: string): string {
   if (path === "~") return homedir();
   if (path.startsWith("~/")) return join(homedir(), path.slice(2));
   return path;
+}
+
+function projectRouteMatches(projectPath: string, match: string): boolean {
+  const expanded = expandHome(match);
+  if (!isAbsolute(expanded)) return projectPath.includes(expanded);
+  const marker = resolve(expanded);
+  return projectPath === marker || projectPath.startsWith(`${marker}${sep}`);
 }
 
 function readYamlFile<T>(path: string): T | undefined {
@@ -88,18 +95,49 @@ export function resolveContext(
   projectPath?: string,
   database?: string,
   schema?: string,
+  role?: string,
 ): ResolvedContext {
   let selectedProfile = profileName;
   let route: ProjectRoute | undefined;
+  let resolutionSource: ResolvedContext["resolutionSource"] | undefined = profileName
+    ? "explicit_profile"
+    : undefined;
+  let matchedProjectPath: string | undefined;
 
   if (!selectedProfile && projectPath) {
     const normalizedPath = resolve(projectPath);
-    route = config.projects.find((candidate) => normalizedPath.includes(candidate.match));
+    const pathMatches = config.projects
+      .filter((candidate) => projectRouteMatches(normalizedPath, candidate.match))
+      .sort((left, right) => right.match.length - left.match.length);
+
+    const roleMatches = role
+      ? pathMatches.filter((candidate) => candidate.role === role)
+      : pathMatches.filter((candidate) => candidate.role === undefined);
+
+    if (!role && roleMatches.length === 0 && pathMatches.length > 1) {
+      const roles = [...new Set(pathMatches.map((candidate) => candidate.role).filter(Boolean))];
+      throw new Error(
+        `Multiple database roles match ${normalizedPath}: ${roles.join(", ")}. Provide role or profile.`,
+      );
+    }
+
+    route = role
+      ? roleMatches[0]
+      : roleMatches[0] ?? (pathMatches.length === 1 ? pathMatches[0] : undefined);
+    if (!route) {
+      const roleSuffix = role ? ` for role ${role}` : "";
+      throw new Error(
+        `No project route matched ${normalizedPath}${roleSuffix}. Provide profile or configure a matching route.`,
+      );
+    }
     selectedProfile = route?.profile;
+    resolutionSource = "project_route";
+    matchedProjectPath = normalizedPath;
   }
 
   if (!selectedProfile && config.profiles.size === 1) {
     selectedProfile = [...config.profiles.keys()][0];
+    resolutionSource = "single_profile_fallback";
   }
 
   if (!selectedProfile) {
@@ -116,5 +154,7 @@ export function resolveContext(
     database: database ?? route?.database ?? profile.database,
     schema: schema ?? route?.schema ?? profile.schema,
     route,
+    resolutionSource: resolutionSource ?? "explicit_profile",
+    matchedProjectPath,
   };
 }

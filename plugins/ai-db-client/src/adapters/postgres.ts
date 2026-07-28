@@ -1,6 +1,7 @@
 import pg from "pg";
-import { DbAdapter, ExecuteOptions, QueryOptions } from "./base.js";
+import { BatchExecuteOptions, DbAdapter, ExecuteOptions, QueryOptions } from "./base.js";
 import { ExecuteResult, QueryResult, ResolvedContext } from "../types.js";
+import { assertAffectedRows, isRowMutatingSql } from "../safety.js";
 
 function connectionConfig(context: ResolvedContext): pg.ClientConfig {
   const { profile } = context;
@@ -68,19 +69,33 @@ export class PostgresAdapter implements DbAdapter {
 
   async query(context: ResolvedContext, options: QueryOptions): Promise<QueryResult> {
     return withClient(context, async (client) => {
-      const result = await client.query(options.sql, options.params);
-      return toQueryResult(context, result, options.limit);
+      await client.query("begin read only");
+      try {
+        const result = await client.query(options.sql, options.params);
+        await client.query("rollback");
+        return toQueryResult(context, result, options.limit);
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      }
     });
   }
 
   async execute(context: ResolvedContext, options: ExecuteOptions): Promise<ExecuteResult> {
     if (options.dryRun) {
-      return { profile: context.profile.name, database: context.database, schema: context.schema, dryRun: true };
+      return {
+        profile: context.profile.name,
+        database: context.database,
+        schema: context.schema,
+        dryRun: true,
+        validation: "policy_only",
+      };
     }
     return withClient(context, async (client) => {
       await client.query("begin");
       try {
         const result = await client.query(options.sql, options.params);
+        assertAffectedRows(context.profile, result.rowCount, isRowMutatingSql(options.sql));
         await client.query("commit");
         return {
           command: result.command,
@@ -90,6 +105,49 @@ export class PostgresAdapter implements DbAdapter {
           database: context.database,
           schema: context.schema,
         };
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      }
+    });
+  }
+
+  async executeBatch(
+    context: ResolvedContext,
+    statements: string[],
+    options: BatchExecuteOptions = {},
+  ): Promise<ExecuteResult[]> {
+    if (options.dryRun) {
+      return statements.map(() => ({
+        profile: context.profile.name,
+        database: context.database,
+        schema: context.schema,
+        dryRun: true,
+        validation: "policy_only" as const,
+      }));
+    }
+
+    return withClient(context, async (client) => {
+      await client.query("begin");
+      try {
+        const results: ExecuteResult[] = [];
+        let affectedRows = 0;
+        for (const sql of statements) {
+          const result = await client.query(sql);
+          assertAffectedRows(context.profile, result.rowCount, isRowMutatingSql(sql));
+          affectedRows += result.rowCount ?? 0;
+          assertAffectedRows(context.profile, affectedRows);
+          results.push({
+            command: result.command,
+            rowCount: result.rowCount ?? undefined,
+            rows: result.rows as Record<string, unknown>[],
+            profile: context.profile.name,
+            database: context.database,
+            schema: context.schema,
+          });
+        }
+        await client.query("commit");
+        return results;
       } catch (error) {
         await client.query("rollback");
         throw error;
