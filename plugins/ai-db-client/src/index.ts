@@ -6,14 +6,16 @@ import { audit } from "./audit.js";
 import { loadConfig, resolveContext } from "./config.js";
 import { getAdapter } from "./adapters/index.js";
 import { assertCanExplain, assertCanQuery } from "./safety.js";
-import { suggestProfile } from "./profileSuggestion.js";
+import { suggestProfile, suggestProfileVariant } from "./profileSuggestion.js";
 import { executeSeed, executeStatement } from "./operations.js";
+import { Capability } from "./types.js";
+import { SERVER_FEATURES, SERVER_VERSION } from "./version.js";
 
 const config = loadConfig();
 
 const server = new McpServer({
   name: "ai-db-client",
-  version: "0.1.3",
+  version: SERVER_VERSION,
 });
 
 const contextShape = {
@@ -35,15 +37,54 @@ function ctx(args: {
 }
 
 function jsonText(value: unknown) {
+  const payload = value !== null && typeof value === "object" && !Array.isArray(value)
+    ? { serverVersion: SERVER_VERSION, ...(value as Record<string, unknown>) }
+    : value;
   return {
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify(value, null, 2),
+        text: JSON.stringify(payload, null, 2),
       },
     ],
   };
 }
+
+function endpointSummary(profile: ReturnType<typeof ctx>["profile"]) {
+  if (profile.urlEnv) {
+    return {
+      kind: "url_env",
+      urlEnv: profile.urlEnv,
+      configured: Boolean(process.env[profile.urlEnv]),
+    };
+  }
+  return {
+    kind: "host_port",
+    host: profile.host,
+    port: profile.port,
+  };
+}
+
+function credentialSummary(profile: ReturnType<typeof ctx>["profile"]) {
+  return profile.passwordEnv
+    ? {
+        passwordEnv: profile.passwordEnv,
+        configured: Boolean(process.env[profile.passwordEnv]),
+      }
+    : { passwordEnv: undefined, configured: undefined };
+}
+
+server.tool("db_server_info", {}, async () => {
+  return jsonText({
+    name: "ai-db-client",
+    version: SERVER_VERSION,
+    features: SERVER_FEATURES,
+    configDir: config.configDir,
+    stateDir: config.stateDir,
+    profileCount: config.profiles.size,
+    projectRouteCount: config.projects.length,
+  });
+});
 
 server.tool("db_list_profiles", {}, async () => {
   return jsonText({
@@ -57,6 +98,8 @@ server.tool("db_list_profiles", {}, async () => {
       capability: profile.capability,
       extensions: profile.extensions ?? [],
       description: profile.description,
+      endpoint: endpointSummary(profile),
+      credentials: credentialSummary(profile),
     })),
   });
 });
@@ -74,9 +117,10 @@ server.tool(
       database: resolved.database,
       schema: resolved.schema,
       capability: resolved.profile.capability,
-      endpoint: resolved.profile.urlEnv
-        ? { urlEnv: resolved.profile.urlEnv }
-        : { host: resolved.profile.host, port: resolved.profile.port },
+      endpoint: endpointSummary(resolved.profile),
+      credentials: credentialSummary(resolved.profile),
+      requestedTarget: { database: resolved.database, schema: resolved.schema },
+      targetVerified: false,
       route: resolved.route,
       resolutionSource: resolved.resolutionSource,
       matchedProjectPath: resolved.matchedProjectPath,
@@ -132,6 +176,7 @@ server.tool(
         sql: args.sql,
         dryRun: args.dryRun,
         ok: true,
+        target: result.target,
       });
       return jsonText({ ...result, auditLog });
     } catch (error) {
@@ -167,6 +212,7 @@ server.tool(
         action: `${args.statements.length} statements`,
         dryRun: args.dryRun,
         ok: true,
+        target: results.find((result) => result.target)?.target,
       });
       return jsonText({
         profile: resolved.profile.name,
@@ -241,6 +287,31 @@ server.tool(
   },
   async (args) => {
     return jsonText(suggestProfile(args));
+  },
+);
+
+server.tool(
+  "db_suggest_profile_variant",
+  {
+    baseProfile: z.string().describe("Existing configured profile to reuse without reading credential values."),
+    preferredName: z.string().optional(),
+    database: z.string().optional(),
+    schema: z.string().optional(),
+    capability: z.enum(["read_only", "dev_write", "dev_ddl", "admin_tools", "prod_guarded"]).optional(),
+    projectPath: z.string().optional(),
+    role: z.string().optional().describe("Logical database role for the optional route suggestion."),
+  },
+  async (args) => {
+    const baseProfile = config.profiles.get(args.baseProfile);
+    if (!baseProfile) throw new Error(`Unknown database profile: ${args.baseProfile}`);
+    return jsonText(suggestProfileVariant(baseProfile, {
+      preferredName: args.preferredName,
+      database: args.database,
+      schema: args.schema,
+      capability: args.capability as Capability | undefined,
+      projectPath: args.projectPath,
+      role: args.role,
+    }));
   },
 );
 

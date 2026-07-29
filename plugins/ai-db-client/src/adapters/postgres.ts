@@ -2,29 +2,71 @@ import pg from "pg";
 import { BatchExecuteOptions, DbAdapter, ExecuteOptions, QueryOptions } from "./base.js";
 import { ExecuteResult, QueryResult, ResolvedContext } from "../types.js";
 import { assertAffectedRows, isRowMutatingSql } from "../safety.js";
+import {
+  connectionUrlForDatabase,
+  connectionUrlWithPassword,
+  requireEnvironmentReference,
+  verifyTargetIdentity,
+} from "../target.js";
 
 function connectionConfig(context: ResolvedContext): pg.ClientConfig {
   const { profile } = context;
-  const connectionString = profile.urlEnv ? process.env[profile.urlEnv] : undefined;
+  const rawConnectionString = profile.urlEnv
+    ? requireEnvironmentReference(profile.urlEnv, process.env, "connection URL")
+    : undefined;
+  const routedConnectionString = rawConnectionString
+    ? connectionUrlForDatabase(
+        rawConnectionString,
+        context.database,
+        ["postgres:", "postgresql:"],
+      )
+    : undefined;
+  const password = profile.passwordEnv
+    ? requireEnvironmentReference(profile.passwordEnv, process.env, "database password")
+    : undefined;
+  const connectionString = routedConnectionString
+    ? connectionUrlWithPassword(routedConnectionString, password)
+    : undefined;
   return {
     connectionString,
     host: connectionString ? undefined : profile.host,
     port: connectionString ? undefined : profile.port,
     database: connectionString ? undefined : context.database,
     user: connectionString ? undefined : profile.user,
-    password: profile.passwordEnv ? process.env[profile.passwordEnv] : undefined,
+    password,
     ssl: profile.ssl as pg.ClientConfig["ssl"],
   };
 }
 
-async function withClient<T>(context: ResolvedContext, fn: (client: pg.Client) => Promise<T>): Promise<T> {
+async function withClient<T>(
+  context: ResolvedContext,
+  fn: (client: pg.Client, target: NonNullable<QueryResult["target"]>) => Promise<T>,
+): Promise<T> {
   const client = new pg.Client(connectionConfig(context));
   await client.connect();
   try {
     if (context.schema) {
       await client.query(`set search_path to ${pgEscapeIdentifier(context.schema)}`);
     }
-    return await fn(client);
+    const identityResult = await client.query(`
+      select current_database() as database,
+             current_schema() as schema,
+             current_user as user,
+             inet_server_addr()::text as server_address,
+             inet_server_port() as server_port
+    `);
+    const row = identityResult.rows[0] ?? {};
+    const target = verifyTargetIdentity(
+      { database: context.database, schema: context.schema },
+      {
+        database: row.database ?? null,
+        schema: row.schema ?? null,
+        user: row.user ?? null,
+        serverAddress: row.server_address ?? null,
+        serverPort: row.server_port ?? null,
+      },
+    );
+    return await fn(client, target);
   } finally {
     await client.end();
   }
@@ -34,7 +76,12 @@ function pgEscapeIdentifier(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
-function toQueryResult(context: ResolvedContext, result: pg.QueryResult, limit?: number): QueryResult {
+function toQueryResult(
+  context: ResolvedContext,
+  target: NonNullable<QueryResult["target"]>,
+  result: pg.QueryResult,
+  limit?: number,
+): QueryResult {
   const rows = result.rows as Record<string, unknown>[];
   const max = limit ?? context.profile.defaultLimit ?? 100;
   return {
@@ -43,15 +90,16 @@ function toQueryResult(context: ResolvedContext, result: pg.QueryResult, limit?:
     rowCount: result.rowCount ?? rows.length,
     truncated: rows.length > max,
     profile: context.profile.name,
-    database: context.database,
-    schema: context.schema,
+    database: target.actual.database ?? context.database,
+    schema: target.actual.schema ?? context.schema,
+    target,
   };
 }
 
 export class PostgresAdapter implements DbAdapter {
   async ping(context: ResolvedContext): Promise<Record<string, unknown>> {
-    return withClient(context, async (client) => {
-      const version = await client.query("select current_database() as database, current_schema() as schema, version() as version");
+    return withClient(context, async (client, target) => {
+      const version = await client.query("select version() as version");
       const extensions = context.profile.extensions?.includes("timescaledb")
         ? await client.query("select extversion from pg_extension where extname = 'timescaledb'")
         : undefined;
@@ -59,8 +107,9 @@ export class PostgresAdapter implements DbAdapter {
         ok: true,
         profile: context.profile.name,
         type: "postgres",
-        database: version.rows[0]?.database,
-        schema: version.rows[0]?.schema,
+        database: target.actual.database,
+        schema: target.actual.schema,
+        target,
         version: version.rows[0]?.version,
         timescaledb: extensions?.rows[0]?.extversion ?? null,
       };
@@ -68,12 +117,12 @@ export class PostgresAdapter implements DbAdapter {
   }
 
   async query(context: ResolvedContext, options: QueryOptions): Promise<QueryResult> {
-    return withClient(context, async (client) => {
+    return withClient(context, async (client, target) => {
       await client.query("begin read only");
       try {
         const result = await client.query(options.sql, options.params);
         await client.query("rollback");
-        return toQueryResult(context, result, options.limit);
+        return toQueryResult(context, target, result, options.limit);
       } catch (error) {
         await client.query("rollback");
         throw error;
@@ -91,7 +140,7 @@ export class PostgresAdapter implements DbAdapter {
         validation: "policy_only",
       };
     }
-    return withClient(context, async (client) => {
+    return withClient(context, async (client, target) => {
       await client.query("begin");
       try {
         const result = await client.query(options.sql, options.params);
@@ -102,8 +151,9 @@ export class PostgresAdapter implements DbAdapter {
           rowCount: result.rowCount ?? undefined,
           rows: result.rows as Record<string, unknown>[],
           profile: context.profile.name,
-          database: context.database,
-          schema: context.schema,
+          database: target.actual.database ?? context.database,
+          schema: target.actual.schema ?? context.schema,
+          target,
         };
       } catch (error) {
         await client.query("rollback");
@@ -127,7 +177,7 @@ export class PostgresAdapter implements DbAdapter {
       }));
     }
 
-    return withClient(context, async (client) => {
+    return withClient(context, async (client, target) => {
       await client.query("begin");
       try {
         const results: ExecuteResult[] = [];
@@ -142,8 +192,9 @@ export class PostgresAdapter implements DbAdapter {
             rowCount: result.rowCount ?? undefined,
             rows: result.rows as Record<string, unknown>[],
             profile: context.profile.name,
-            database: context.database,
-            schema: context.schema,
+            database: target.actual.database ?? context.database,
+            schema: target.actual.schema ?? context.schema,
+            target,
           });
         }
         await client.query("commit");

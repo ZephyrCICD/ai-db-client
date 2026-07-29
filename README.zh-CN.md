@@ -10,6 +10,8 @@ AI 写代码时经常需要数据库上下文：查看 schema、确认记录、�
 
 - 可复用本地 profile
 - 项目到数据库的自动路由
+- 对请求目标与实际连接目标进行强校验
+- URL profile 数据库覆盖及失配失败关闭
 - 读写能力等级
 - 写入安全检查
 - 审计日志
@@ -181,6 +183,7 @@ Agent 在该项目工作时，可以将项目路径和逻辑角色一起传给 `
 
 初始工具：
 
+- `db_server_info`
 - `db_list_profiles`
 - `db_resolve_context`
 - `db_ping`
@@ -191,8 +194,13 @@ Agent 在该项目工作时，可以将项目路径和逻辑角色一起传给 `
 - `db_table_schema`
 - `db_explain`
 - `db_suggest_profile`
+- `db_suggest_profile_variant`
 
-`db_query` 只接受一条只读 SQL，PostgreSQL/MySQL 查询会运行在只读事务中。插件会阻止已知的服务端文件、advisory lock 和高权限 helper 函数；只读 profile 仍应使用最小权限数据库用户，因为插件无法可靠识别任意扩展 UDF 的副作用。`db_explain` 禁止 `EXPLAIN ANALYZE`，可在测试状态发生变化前用真实目标引擎预检 verifier SQL。`db_execute` 只接受一条写入或 DDL，并执行能力与安全检查。stored routine 的内部影响行数和事务边界无法可靠限制，因此会被拒绝。
+`db_server_info` 返回当前运行版本和 feature contract，用于识别插件升级后尚未重启的旧 MCP 进程。`db_list_profiles` 会返回 endpoint、凭据环境变量名及其是否已配置，但绝不返回变量值。
+
+`db_query` 只接受一条只读 SQL，PostgreSQL/MySQL 查询会运行在只读事务中。执行用户 SQL 前，adapter 会将请求的 database/schema 与数据库引擎返回的实际身份进行比较，并在结果中返回已验证的 `target`；不一致时直接失败。URL profile 支持按调用覆盖 database，插件会改写 URL 中的数据库路径；无法安全改写的非 URL DSN 会失败关闭。
+
+插件会阻止已知的服务端文件、advisory lock 和高权限 helper 函数；只读 profile 仍应使用最小权限数据库用户，因为插件无法可靠识别任意扩展 UDF 的副作用。`db_explain` 禁止 `EXPLAIN ANALYZE`，可在测试状态发生变化前用真实目标引擎预检 verifier SQL。`db_execute` 只接受一条写入或 DDL，并执行能力与安全检查。stored routine 的内部影响行数和事务边界无法可靠限制，因此会被拒绝。
 
 `dryRun: true` 仅执行本地策略校验，不连接数据库，也不验证 SQL 方言或语法。`db_seed` 将 PostgreSQL/MySQL DML 作为一个事务执行，在提交前检查累计 `maxAffectedRows`；无法保证原子批处理的 adapter 会拒绝多语句 seed。MySQL DDL 会自动提交，因此不能混入原子 seed 批次。
 
@@ -209,6 +217,8 @@ Agent 在该项目工作时，可以将项目路径和逻辑角色一起传给 `
 
 profile 文件不应包含明文密码。请使用环境变量、Keychain、`.pgpass`、`.my.cnf` 或其他本地 secret store。
 
+如果现有 profile 的 endpoint 正确，但 database、schema 或 capability 不合适，使用 `db_suggest_profile_variant`。它只复用 `urlEnv`、`passwordEnv` 等安全引用，拒绝把 `prod_guarded` 转成可写 profile，并返回脱敏的 profile/route 建议。该工具不会直接修改本地配置；仍需用户明确确认并在配置后重启 MCP。
+
 ## 安全模型
 
 - 默认没有任何 profile。
@@ -216,12 +226,15 @@ profile 文件不应包含明文密码。请使用环境变量、Keychain、`.pg
 - 密码只通过环境变量名等方式引用。
 - 写入能力必须显式配置。
 - 显式项目路径必须匹配 route 或显式 profile，解析结果会返回来源与逻辑角色。
+- PostgreSQL/MySQL 在执行用户 SQL 前校验数据库引擎返回的实际目标，不能把请求参数回显当作连接证明。
+- 已配置的 `urlEnv`、`passwordEnv` 必须真实存在，缺失时不再静默退回其他 endpoint 或凭据来源。
 - 阻止多语句、带写入的只读 CTE、事务控制包装和 `EXPLAIN ANALYZE`。
 - 阻止没有 `WHERE` 的 `UPDATE` 和 `DELETE`。
 - `DROP`、`TRUNCATE` 等危险 SQL 需要显式确认。
 - PostgreSQL/MySQL 会在事务提交前检查 `maxAffectedRows`。
 - `prod_guarded` 在本插件中始终只读。
 - 所有写入都会记录真实 resolved target、operation 和 SQL hash，不持久化 SQL 文本或数据库错误正文。
+- 成功写入会同时审计经过验证的实际目标。
 
 默认审计日志：
 

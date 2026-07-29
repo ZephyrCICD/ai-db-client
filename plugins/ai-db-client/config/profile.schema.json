@@ -50,11 +50,11 @@
         },
         "passwordEnv": {
           "type": "string",
-          "description": "Environment variable name containing the password."
+          "description": "Environment variable name containing the password. The variable must be set when the profile is used; no silent fallback occurs."
         },
         "urlEnv": {
           "type": "string",
-          "description": "Environment variable name containing a connection URL or DSN."
+          "description": "Environment variable name containing a connection URL. PostgreSQL/MySQL URL database paths can be overridden per call and are verified after connection; non-URL DSNs reject database overrides."
         },
         "ssl": {
           "type": [

@@ -45,6 +45,25 @@ export interface ResolvedContext {
   matchedProjectPath?: string;
 }
 
+export interface RequestedTarget {
+  database?: string;
+  schema?: string;
+}
+
+export interface ActualTargetIdentity {
+  database?: string | null;
+  schema?: string | null;
+  user?: string | null;
+  serverAddress?: string | null;
+  serverPort?: number | null;
+}
+
+export interface TargetVerification {
+  requested: RequestedTarget;
+  actual: ActualTargetIdentity;
+  verified: true;
+}
+
 export interface QueryResult {
   columns: string[];
   rows: Record<string, unknown>[];
@@ -53,6 +72,7 @@ export interface QueryResult {
   profile: string;
   database?: string;
   schema?: string;
+  target?: TargetVerification;
 }
 
 export interface ExecuteResult {
@@ -64,5 +84,6 @@ export interface ExecuteResult {
   schema?: string;
   dryRun?: boolean;
   validation?: "policy_only";
+  target?: TargetVerification;
   auditLog?: string;
 }

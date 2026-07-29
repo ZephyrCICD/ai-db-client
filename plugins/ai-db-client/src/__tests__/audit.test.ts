@@ -28,12 +28,25 @@ test("audits the resolved target without retaining SQL literals", () => {
     sql: "/* password=comment-secret */ insert into users(email, password, token) values ('person@example.com', \"super-secret-123\", 0xdeadbeef)",
     error: "Key (email)=(person@example.com) already exists",
     ok: true,
+    target: {
+      requested: { database: "routed_database", schema: "tenant_schema" },
+      actual: {
+        database: "routed_database",
+        schema: "tenant_schema",
+        user: "app",
+        serverAddress: "db.example.test",
+        serverPort: 5432,
+      },
+      verified: true,
+    },
   });
 
   const entry = JSON.parse(readFileSync(auditLog, "utf8").trim());
   assert.equal(entry.database, "routed_database");
   assert.equal(entry.schema, "tenant_schema");
   assert.equal(entry.resolutionSource, "project_route");
+  assert.equal(entry.targetVerified, true);
+  assert.equal(entry.actualTarget.database, "routed_database");
   assert.equal(entry.operation, "insert");
   assert.equal(entry.sqlPreview, undefined);
   assert.equal(entry.error, undefined);

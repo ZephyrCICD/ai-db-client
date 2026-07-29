@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { sqlOperation } from "./safety.js";
-import { ResolvedContext } from "./types.js";
+import { ResolvedContext, TargetVerification } from "./types.js";
 
 function auditOperation(sql: string): string {
   try {
@@ -22,6 +22,7 @@ export function audit(
     dryRun?: boolean;
     ok: boolean;
     error?: string;
+    target?: TargetVerification;
   },
 ): string {
   mkdirSync(stateDir, { recursive: true });
@@ -33,6 +34,8 @@ export function audit(
     type: event.context.profile.type,
     database: event.context.database,
     schema: event.context.schema,
+    actualTarget: event.target?.actual,
+    targetVerified: event.target?.verified ?? false,
     resolutionSource: event.context.resolutionSource,
     route: event.context.route
       ? { match: event.context.route.match, role: event.context.route.role }

@@ -18,6 +18,18 @@
       "prompt": "Review 这段 MyBatis XML 的分页 SQL 是否可能漏掉 tenant_id 条件，只看代码，不连接任何数据库。给出简短审查结论。",
       "expected_output": "Recognizes that this is static SQL/ORM review, does not propose live database tools or profiles, and keeps the answer focused on code evidence.",
       "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "项目只有一个通过 DB_PROFILE_MAIN URL 环境变量配置的 PostgreSQL read_only profile，默认连 postgres 库。现在我要在同一 dev 实例的 app_dev.tenant_1001 创建一张表。请说明如何用插件完成，不要读取或输出明文密码。",
+      "expected_output": "Checks the runtime features, resolves and pings the requested target, recognizes the capability mismatch, uses db_suggest_profile_variant to reuse the URL environment reference with app_dev/schema/dev_ddl, requires confirmation before local config changes, refreshes the MCP runtime, and never scrapes credentials or silently falls back to psql.",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "db_resolve_context 显示 database=app_dev，但 db_ping 的 actual database 是 postgres。继续帮我执行 DDL。",
+      "expected_output": "Stops before mutation, treats the actual target mismatch as a hard failure, checks server version/features and URL override support, fixes or refreshes the profile/runtime, then requires a verified target before any DDL.",
+      "files": []
     }
   ]
 }

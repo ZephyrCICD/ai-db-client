@@ -10,6 +10,8 @@ AI agents often need database context while coding: inspect schemas, verify reco
 
 - reusable local profiles
 - project-to-database routing
+- verified requested-versus-actual target identity
+- URL-profile database overrides that fail closed on mismatch
 - read/write capability levels
 - safer write guards
 - audit logs
@@ -186,6 +188,7 @@ Profiles use capability levels:
 
 Initial tools:
 
+- `db_server_info`
 - `db_list_profiles`
 - `db_resolve_context`
 - `db_ping`
@@ -196,8 +199,13 @@ Initial tools:
 - `db_table_schema`
 - `db_explain`
 - `db_suggest_profile`
+- `db_suggest_profile_variant`
 
-`db_query` accepts exactly one read-only statement and runs PostgreSQL/MySQL queries in a read-only transaction. Known server-file, advisory-lock, and privileged helper functions are blocked; read profiles should still use least-privileged database users because arbitrary installed UDFs cannot be classified reliably. `db_explain` rejects `EXPLAIN ANALYZE` and can preflight verifier SQL against the real engine before mutable test state exists. `db_execute` handles one write or DDL statement after capability and safety checks. Stored routines are rejected because their internal row count and transaction boundaries cannot be bounded.
+`db_server_info` exposes the running version and feature contract so an agent can detect a stale plugin process after an upgrade. `db_list_profiles` reports endpoint and credential environment-variable names plus availability booleans, never values.
+
+`db_query` accepts exactly one read-only statement and runs PostgreSQL/MySQL queries in a read-only transaction. Before returning, PostgreSQL and MySQL adapters compare the requested database/schema with engine-reported identity and include a verified `target` object. A mismatch fails before user SQL runs. URL-based profiles support per-call database overrides by rewriting the URL database path; non-URL DSNs fail closed when an override cannot be applied safely.
+
+Known server-file, advisory-lock, and privileged helper functions are blocked; read profiles should still use least-privileged database users because arbitrary installed UDFs cannot be classified reliably. `db_explain` rejects `EXPLAIN ANALYZE` and can preflight verifier SQL against the real engine before mutable test state exists. `db_execute` handles one write or DDL statement after capability and safety checks. Stored routines are rejected because their internal row count and transaction boundaries cannot be bounded.
 
 `dryRun: true` is deliberately a local policy check only; it does not connect to the engine or validate SQL syntax. `db_seed` runs PostgreSQL/MySQL DML statements as one transaction, enforces the cumulative `maxAffectedRows` limit before commit, and rejects multi-statement batches when the adapter cannot guarantee atomicity. MySQL DDL cannot be mixed into an atomic seed batch because it auto-commits.
 
@@ -214,6 +222,8 @@ When a conversation repeatedly includes connection details, the agent should:
 
 The plugin never needs raw passwords in profile files. Use environment variable references, Keychain-backed workflows, `.pgpass`, `.my.cnf`, or other local secret stores.
 
+When an existing profile already has the correct endpoint but the wrong database, schema, or capability, use `db_suggest_profile_variant`. It reuses only safe references such as `urlEnv` and `passwordEnv`, refuses to turn `prod_guarded` into a write profile, and returns a redacted profile/route suggestion. It never edits local configuration; explicit user confirmation and an MCP restart remain required.
+
 ## Security Model
 
 - No default profiles.
@@ -221,12 +231,15 @@ The plugin never needs raw passwords in profile files. Use environment variable 
 - Passwords should be referenced by environment variable names.
 - Write profiles must be explicitly configured.
 - Explicit project paths must match a configured route or profile; route resolution reports its source and logical role.
+- PostgreSQL/MySQL operations verify actual engine identity before running user SQL; requested target labels alone are never treated as proof.
+- Configured `urlEnv` and `passwordEnv` references must exist; missing references never silently fall back to another endpoint or credential source.
 - Multiple statements, data-modifying read CTEs, transaction-control wrappers, and `EXPLAIN ANALYZE` are blocked.
 - `UPDATE` and `DELETE` without `WHERE` are blocked.
 - dangerous SQL such as `DROP` and `TRUNCATE` requires explicit confirmation.
 - `maxAffectedRows` is checked before PostgreSQL/MySQL transactions commit.
 - `prod_guarded` profiles are always read-only through this plugin.
 - All writes are logged with the resolved target, operation, and SQL hash. SQL text and database error text are not persisted.
+- Successful writes audit the verified actual target as well as the requested route.
 
 Default audit log:
 

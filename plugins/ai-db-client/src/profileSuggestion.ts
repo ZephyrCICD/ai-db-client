@@ -1,4 +1,4 @@
-import { DbType } from "./types.js";
+import { Capability, DbProfile, DbType } from "./types.js";
 
 function redact(value: string): string {
   return value
@@ -71,5 +71,74 @@ export function suggestProfile(input: {
       maxAffectedRows: 1000,
       description: "Suggested from conversation context. Confirm before use.",
     },
+  };
+}
+
+export function suggestProfileVariant(
+  baseProfile: DbProfile,
+  input: {
+    preferredName?: string;
+    database?: string;
+    schema?: string;
+    capability?: Capability;
+    projectPath?: string;
+    role?: string;
+  },
+): Record<string, unknown> {
+  const capability = input.capability ?? baseProfile.capability;
+  if (baseProfile.capability === "prod_guarded" && capability !== "prod_guarded") {
+    throw new Error("A prod_guarded profile cannot be cloned into a writable profile.");
+  }
+
+  const name = input.preferredName ?? [
+    baseProfile.name,
+    input.database,
+    input.schema,
+    capability,
+  ].filter(Boolean).join("_").replace(/[^a-zA-Z0-9_]+/g, "_").toLowerCase();
+  const warnings = [
+    "Review this suggestion and require explicit user confirmation before writing local profile configuration.",
+  ];
+  if (typeof baseProfile.ssl === "object") {
+    warnings.push("Copy non-boolean SSL settings from the base profile manually; they are omitted to avoid exposing credential material.");
+  }
+  if (capability !== baseProfile.capability) {
+    warnings.push(`Capability changes from ${baseProfile.capability} to ${capability}.`);
+  }
+
+  const profile = {
+    type: baseProfile.type,
+    host: baseProfile.host,
+    port: baseProfile.port,
+    database: input.database ?? baseProfile.database,
+    schema: input.schema ?? baseProfile.schema,
+    user: baseProfile.user,
+    passwordEnv: baseProfile.passwordEnv,
+    urlEnv: baseProfile.urlEnv,
+    ssl: typeof baseProfile.ssl === "boolean" ? baseProfile.ssl : undefined,
+    extensions: baseProfile.extensions,
+    defaultLimit: baseProfile.defaultLimit,
+    maxRows: baseProfile.maxRows,
+    maxAffectedRows: baseProfile.maxAffectedRows,
+    capability,
+    tags: baseProfile.tags,
+    description: `Suggested variant of ${baseProfile.name}. Confirm before use.`,
+  };
+
+  return {
+    summary: "This is a redacted profile variant suggestion; it has not changed local configuration.",
+    baseProfile: baseProfile.name,
+    profileName: name,
+    profile,
+    projectRouteSuggestion: input.projectPath
+      ? {
+          match: input.projectPath,
+          role: input.role,
+          profile: name,
+          database: profile.database,
+          schema: profile.schema,
+        }
+      : undefined,
+    warnings,
   };
 }

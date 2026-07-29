@@ -17,3 +17,10 @@ projects:
     profile: local_tdengine_dev
     database: metrics_dev
     description: TDengine source route for the same multi-database service.
+
+  - match: app-service
+    role: target-ddl
+    profile: shared_app_dev_ddl
+    database: app_dev
+    schema: tenant_1001
+    description: Explicit DDL route using a verified URL database override.

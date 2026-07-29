@@ -54,3 +54,26 @@ profiles:
     maxRows: 5000
     maxAffectedRows: 1000
     description: Local TDengine development database using taos CLI.
+
+  shared_postgres_read:
+    type: postgres
+    urlEnv: SHARED_POSTGRES_URL
+    database: postgres
+    schema: public
+    capability: read_only
+    defaultLimit: 100
+    maxRows: 5000
+    maxAffectedRows: 1000
+    description: Shared endpoint using a URL environment reference.
+
+  shared_app_dev_ddl:
+    type: postgres
+    # Reuse the endpoint/credential reference while overriding the URL database path.
+    urlEnv: SHARED_POSTGRES_URL
+    database: app_dev
+    schema: tenant_1001
+    capability: dev_ddl
+    defaultLimit: 100
+    maxRows: 5000
+    maxAffectedRows: 1000
+    description: Explicitly approved DDL variant for one development target.
